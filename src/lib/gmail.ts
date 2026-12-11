@@ -3,6 +3,7 @@ import { authedClient } from './google';
 import { db, getSetting, setSetting } from './supabase';
 import { classify, detectIssue, extractAmount, extractReference, maskNumbers } from './classify';
 import { openPdf } from './pdf';
+import { describePdfs, overallPdfStatus, senderAddress, type OnePdf } from './pdf-status';
 
 // Finance / accounts / invoice / legal / government / company-notice mails.
 export const GMAIL_QUERY = [
@@ -37,7 +38,32 @@ function bodyText(msg: gmail_v1.Schema$Message): string {
   return msg.snippet ?? '';
 }
 
-export interface FetchResult { listed: number; inserted: number; skipped: number; pdfOpened: number; pdfLocked: number; hasMore: boolean; nextPageToken?: string }
+export interface FetchResult {
+  listed: number; inserted: number; skipped: number; pdfOpened: number; pdfLocked: number;
+  lockedSenders: string[]; hasMore: boolean; nextPageToken?: string;
+}
+
+type Gmail = gmail_v1.Gmail;
+interface PdfRead { text: string; status: string; files: string | null; opened: number; locked: number }
+
+// Download and open every PDF on a message (auto-unlocks with saved passwords for this sender).
+async function readPdfs(gmail: Gmail, msg: gmail_v1.Schema$Message, from: string): Promise<PdfRead> {
+  const parts = walk(msg.payload).filter((p) => /\.pdf$/i.test(p.filename ?? '') && p.body?.attachmentId).slice(0, 5);
+  const results: OnePdf[] = [];
+  let text = '';
+  for (const p of parts) {
+    if ((p.body?.size ?? 0) > 8_000_000) { results.push({ file: p.filename!, status: 'failed' }); continue; }
+    const att = await gmail.users.messages.attachments.get({ userId: 'me', messageId: msg.id!, id: p.body!.attachmentId! });
+    const r = await openPdf(new Uint8Array(b64(att.data.data)), from);
+    results.push({ file: p.filename!, status: r.status });
+    if (r.status === 'opened') text += ` [${p.filename}] ${r.text}`;
+  }
+  return {
+    text, status: overallPdfStatus(results), files: describePdfs(results),
+    opened: results.filter((r) => r.status === 'opened').length,
+    locked: results.filter((r) => r.status === 'locked_no_password').length,
+  };
+}
 
 export async function fetchNewMails(pageToken?: string): Promise<FetchResult> {
   const gmail = google.gmail({ version: 'v1', auth: await authedClient() });
@@ -49,7 +75,8 @@ export async function fetchNewMails(pageToken?: string): Promise<FetchResult> {
   const { data: existing } = await db().from('mails').select('message_id').in('message_id', ids.length ? ids : ['-']);
   const known = new Set((existing ?? []).map((r) => r.message_id));
 
-  const res: FetchResult = { listed: ids.length, inserted: 0, skipped: 0, pdfOpened: 0, pdfLocked: 0, hasMore: !!list.data.nextPageToken, nextPageToken: list.data.nextPageToken ?? undefined };
+  const res: FetchResult = { listed: ids.length, inserted: 0, skipped: 0, pdfOpened: 0, pdfLocked: 0, lockedSenders: [], hasMore: !!list.data.nextPageToken, nextPageToken: list.data.nextPageToken ?? undefined };
+  const lockedSenders = new Set<string>();
 
   for (const id of ids) {
     if (known.has(id)) { res.skipped++; continue; }
@@ -61,19 +88,12 @@ export async function fetchNewMails(pageToken?: string): Promise<FetchResult> {
     const issue = detectIssue(subject, body);
     if (!cls.category && !issue) { res.skipped++; continue; } // not a finance / notice mail
 
-    // Attachments: open PDFs (auto-unlocks with saved passwords for this sender)
-    let attachmentText = '', pdfStatus = 'none';
-    const pdfs = walk(msg.payload).filter((p) => /\.pdf$/i.test(p.filename ?? '') && p.body?.attachmentId && (p.body.size ?? 0) < 8_000_000).slice(0, 3);
-    for (const p of pdfs) {
-      const att = await gmail.users.messages.attachments.get({ userId: 'me', messageId: id, id: p.body!.attachmentId! });
-      const r = await openPdf(new Uint8Array(b64(att.data.data)), from);
-      pdfStatus = r.status === 'opened' || pdfStatus === 'opened' ? 'opened' : r.status;
-      if (r.status === 'opened') { res.pdfOpened++; attachmentText += ` [${p.filename}] ${r.text}`; }
-      if (r.status === 'locked_no_password') res.pdfLocked++;
-    }
+    const pdf = await readPdfs(gmail, msg, from);
+    res.pdfOpened += pdf.opened; res.pdfLocked += pdf.locked;
+    if (pdf.locked) lockedSenders.add(senderAddress(from));
 
-    const text = `${subject} ${body} ${attachmentText}`;
-    const counterparty = (sentByUs ? to : from).match(/[\w.+-]+@[\w.-]+/)?.[0] ?? (sentByUs ? to : from);
+    const text = `${subject} ${body} ${pdf.text}`;
+    const counterparty = senderAddress(sentByUs ? to : from);
     const row = {
       message_id: id,
       thread_id: msg.threadId!,
@@ -84,11 +104,12 @@ export async function fetchNewMails(pageToken?: string): Promise<FetchResult> {
       subject,
       category: cls.category ?? 'Bank Notices & KYC',
       txn_type: cls.type || 'Info',
-      amount: extractAmount(attachmentText) ?? extractAmount(`${subject} ${body}`),
+      amount: extractAmount(pdf.text) ?? extractAmount(`${subject} ${body}`),
       details: maskNumbers(body.replace(/\s+/g, ' ').slice(0, 400)),
       reference: extractReference(text),
-      attachment_details: attachmentText ? maskNumbers(attachmentText.slice(0, 1000)) : null,
-      pdf_status: pdfStatus,
+      attachment_details: pdf.text ? maskNumbers(pdf.text.slice(0, 1000)) : null,
+      pdf_status: pdf.status,
+      pdf_files: pdf.files,
       issue_type: issue?.type ?? null,
       issue_severity: issue?.severity ?? null,
       issue_note: issue?.note ?? null,
@@ -98,6 +119,49 @@ export async function fetchNewMails(pageToken?: string): Promise<FetchResult> {
     res.inserted++;
   }
 
+  res.lockedSenders = [...lockedSenders];
   if (!res.hasMore) await setSetting('last_fetch_epoch', String(startedAt - 3600)); // 1h overlap; dedupe by message id
+  return res;
+}
+
+export interface RetryResult { tried: number; unlocked: number; stillLocked: number; lockedSenders: string[]; remaining: number }
+
+// Re-open PDFs that were locked, after the user adds a password in Settings.
+// Only the database row is updated; rows already written to the Google Sheet are never changed.
+export async function retryLockedPdfs(): Promise<RetryResult> {
+  const gmail = google.gmail({ version: 'v1', auth: await authedClient() });
+  const res: RetryResult = { tried: 0, unlocked: 0, stillLocked: 0, lockedSenders: [], remaining: 0 };
+  // Only retry mails from senders that now have a saved password; others cannot open anyway.
+  const { data: pw } = await db().from('pdf_passwords').select('sender_match');
+  const matches = [...new Set((pw ?? []).map((p) => String(p.sender_match).replace(/[,()%*]/g, '')).filter(Boolean))];
+  let rows: { message_id: string }[] = [];
+  if (matches.length) {
+    const { data, error } = await db().from('mails').select('message_id')
+      .in('pdf_status', ['locked_no_password', 'partial'])
+      .or(matches.map((m) => `counterparty.ilike.*${m}*`).join(','))
+      .order('received_at', { ascending: false }).limit(15);
+    if (error) throw error;
+    rows = data ?? [];
+  }
+  const still = new Set<string>();
+  for (const r of rows) {
+    res.tried++;
+    const msg = (await gmail.users.messages.get({ userId: 'me', id: r.message_id, format: 'full' })).data;
+    const from = header(msg, 'From'), subject = header(msg, 'Subject');
+    const pdf = await readPdfs(gmail, msg, from);
+    const update: Record<string, unknown> = { pdf_status: pdf.status, pdf_files: pdf.files };
+    if (pdf.text) {
+      update.attachment_details = maskNumbers(pdf.text.slice(0, 1000));
+      update.amount = extractAmount(pdf.text) ?? extractAmount(`${subject} ${bodyText(msg)}`);
+      const ref = extractReference(pdf.text);
+      if (ref) update.reference = ref;
+    }
+    const { error: e } = await db().from('mails').update(update).eq('message_id', r.message_id);
+    if (e) throw e;
+    if (pdf.locked) { res.stillLocked++; still.add(senderAddress(from)); } else res.unlocked++;
+  }
+  const { count } = await db().from('mails').select('message_id', { count: 'exact', head: true }).in('pdf_status', ['locked_no_password', 'partial']);
+  res.remaining = count ?? 0;
+  res.lockedSenders = [...still];
   return res;
 }
