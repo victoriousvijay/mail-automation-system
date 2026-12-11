@@ -2,12 +2,24 @@
 import { useEffect, useState } from 'react';
 import { Sidebar } from '@/components/Sidebar';
 
+// Senders that send password-protected PDFs, taken from the company mailbox.
+const PRESETS = [
+  { label: 'HPCL / IOCL payment advice (HDFC)', sender_match: 'enetadvicemailing@hdfcbank' },
+  { label: 'IOCL payment advice', sender_match: 'indianoil.in' },
+  { label: 'Axis Bank statement', sender_match: 'statements@axis' },
+  { label: 'AU Bank statement', sender_match: 'estatements@aubank.in' },
+  { label: 'ICICI account statement', sender_match: 'estatement@icici' },
+  { label: 'ICICI corporate statement', sender_match: 'corpstmnts@icici' },
+  { label: 'ICICI credit card statement', sender_match: 'credit_cards@icici' },
+];
+
 interface Pw { id: number; label: string; sender_match: string; created_at: string }
 export default function Settings() {
   const [list, setList] = useState<Pw[]>([]);
   const [form, setForm] = useState({ label: '', sender_match: '', password: '' });
   const [msg, setMsg] = useState<{ text: string; err?: boolean } | null>(null);
   const [google, setGoogle] = useState<boolean | null>(null);
+  const [show, setShow] = useState(false);
 
   async function load() {
     const r = await fetch('/api/passwords'); const j = await r.json();
@@ -51,9 +63,22 @@ export default function Settings() {
           <section className="panel">
             <h2>Add PDF password</h2>
             <form onSubmit={save} style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div className="field">Quick fill (senders found in your mails)
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {PRESETS.map((p) => (
+                    <button type="button" key={p.label} className="pill" style={{ border: 0, cursor: 'pointer', fontSize: 12 }}
+                      onClick={() => setForm({ ...form, label: p.label, sender_match: p.sender_match })}>{p.label}</button>
+                  ))}
+                </div>
+              </div>
               <label className="field">Label<input value={form.label} onChange={(e) => setForm({ ...form, label: e.target.value })} placeholder="HPCL payment advice (HDFC)" /></label>
               <label className="field">Sender contains<input value={form.sender_match} onChange={(e) => setForm({ ...form, sender_match: e.target.value })} placeholder="hdfcbank.net" /></label>
-              <label className="field">PDF password<input type="password" autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} /></label>
+              <label className="field">PDF password
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <input style={{ flex: 1 }} type={show ? 'text' : 'password'} autoComplete="off" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
+                  <button type="button" className="btn" onClick={() => setShow(!show)} aria-label={show ? 'Hide password' : 'Show password'}>{show ? '🙈 Hide' : '👁 Show'}</button>
+                </div>
+              </label>
               <button className="btn primary" style={{ alignSelf: 'flex-start' }} disabled={!form.label || !form.sender_match || !form.password}>Save password</button>
               <div className="sub">Stored AES-256 encrypted. It is never shown again; to change it, delete and add again.</div>
             </form>
