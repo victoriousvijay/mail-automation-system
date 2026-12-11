@@ -52,10 +52,10 @@ async function readPdfs(gmail: Gmail, msg: gmail_v1.Schema$Message, from: string
   const results: OnePdf[] = [];
   let text = '';
   for (const p of parts) {
-    if ((p.body?.size ?? 0) > 8_000_000) { results.push({ file: p.filename!, status: 'failed' }); continue; }
+    if ((p.body?.size ?? 0) > 8_000_000) { results.push({ file: p.filename!, status: 'failed', error: 'file over 8 MB' }); continue; }
     const att = await gmail.users.messages.attachments.get({ userId: 'me', messageId: msg.id!, id: p.body!.attachmentId! });
     const r = await openPdf(new Uint8Array(b64(att.data.data)), from);
-    results.push({ file: p.filename!, status: r.status });
+    results.push({ file: p.filename!, status: r.status, error: r.error });
     if (r.status === 'opened') text += ` [${p.filename}] ${r.text}`;
   }
   return {
@@ -65,9 +65,11 @@ async function readPdfs(gmail: Gmail, msg: gmail_v1.Schema$Message, from: string
   };
 }
 
-export async function fetchNewMails(pageToken?: string): Promise<FetchResult> {
+export async function fetchNewMails(pageToken?: string, days?: number): Promise<FetchResult> {
   const gmail = google.gmail({ version: 'v1', auth: await authedClient() });
-  const since = Number(await getSetting('last_fetch_epoch')) || Math.floor(Date.now() / 1000) - 7 * 86400;
+  // With days (from the dashboard's "Last N days"), look back that far; mails already saved are skipped by id.
+  const since = days ? Math.floor(Date.now() / 1000) - days * 86400
+    : Number(await getSetting('last_fetch_epoch')) || Math.floor(Date.now() / 1000) - 7 * 86400;
   const startedAt = Math.floor(Date.now() / 1000);
 
   const list = await gmail.users.messages.list({ userId: 'me', q: `${GMAIL_QUERY} after:${since}`, maxResults: BATCH, pageToken });
@@ -126,30 +128,26 @@ export async function fetchNewMails(pageToken?: string): Promise<FetchResult> {
 
 export interface RetryResult { tried: number; unlocked: number; stillLocked: number; lockedSenders: string[]; remaining: number }
 
-// Re-open PDFs that were locked, after the user adds a password in Settings.
+// Re-check PDFs that were locked (after a password is added) or that failed to open.
 // Only the database row is updated; rows already written to the Google Sheet are never changed.
-export async function retryLockedPdfs(): Promise<RetryResult> {
+// runStart: rows already re-checked in this run are skipped, so the client can loop until tried = 0.
+const RECHECK = ['locked_no_password', 'partial', 'failed'];
+export async function retryLockedPdfs(runStart: string): Promise<RetryResult> {
   const gmail = google.gmail({ version: 'v1', auth: await authedClient() });
   const res: RetryResult = { tried: 0, unlocked: 0, stillLocked: 0, lockedSenders: [], remaining: 0 };
-  // Only retry mails from senders that now have a saved password; others cannot open anyway.
-  const { data: pw } = await db().from('pdf_passwords').select('sender_match');
-  const matches = [...new Set((pw ?? []).map((p) => String(p.sender_match).replace(/[,()%*]/g, '')).filter(Boolean))];
-  let rows: { message_id: string }[] = [];
-  if (matches.length) {
-    const { data, error } = await db().from('mails').select('message_id')
-      .in('pdf_status', ['locked_no_password', 'partial'])
-      .or(matches.map((m) => `counterparty.ilike.*${m}*`).join(','))
-      .order('received_at', { ascending: false }).limit(15);
-    if (error) throw error;
-    rows = data ?? [];
-  }
+  const { data, error } = await db().from('mails').select('message_id')
+    .in('pdf_status', RECHECK)
+    .or(`pdf_retried_at.is.null,pdf_retried_at.lt.${runStart}`)
+    .order('received_at', { ascending: false }).limit(10);
+  if (error) throw error;
+  const rows = data ?? [];
   const still = new Set<string>();
   for (const r of rows) {
     res.tried++;
     const msg = (await gmail.users.messages.get({ userId: 'me', id: r.message_id, format: 'full' })).data;
     const from = header(msg, 'From'), subject = header(msg, 'Subject');
     const pdf = await readPdfs(gmail, msg, from);
-    const update: Record<string, unknown> = { pdf_status: pdf.status, pdf_files: pdf.files };
+    const update: Record<string, unknown> = { pdf_status: pdf.status, pdf_files: pdf.files, pdf_retried_at: new Date().toISOString() };
     if (pdf.text) {
       update.attachment_details = maskNumbers(pdf.text.slice(0, 1000));
       update.amount = extractAmount(pdf.text) ?? extractAmount(`${subject} ${bodyText(msg)}`);
@@ -158,7 +156,7 @@ export async function retryLockedPdfs(): Promise<RetryResult> {
     }
     const { error: e } = await db().from('mails').update(update).eq('message_id', r.message_id);
     if (e) throw e;
-    if (pdf.locked) { res.stillLocked++; still.add(senderAddress(from)); } else res.unlocked++;
+    if (pdf.locked) { res.stillLocked++; still.add(senderAddress(from)); } else if (pdf.opened) res.unlocked++;
   }
   const { count } = await db().from('mails').select('message_id', { count: 'exact', head: true }).in('pdf_status', ['locked_no_password', 'partial']);
   res.remaining = count ?? 0;

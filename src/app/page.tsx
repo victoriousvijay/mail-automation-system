@@ -35,7 +35,7 @@ export default function Dashboard() {
     const lockedFrom = new Set<string>();
     try {
       for (let i = 0; i < 25; i++) {
-        const r = await fetch('/api/fetch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pageToken }) });
+        const r = await fetch('/api/fetch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pageToken, days }) });
         const j = await r.json();
         if (!r.ok) throw new Error(j.error);
         tot = { inserted: tot.inserted + j.inserted, listed: tot.listed + j.listed, pdfOpened: tot.pdfOpened + j.pdfOpened, pdfLocked: tot.pdfLocked + j.pdfLocked };
@@ -44,7 +44,7 @@ export default function Dashboard() {
         if (!j.hasMore) break;
         pageToken = j.nextPageToken;
       }
-      setMsg({ text: `Done: ${tot.inserted} new finance mails from ${tot.listed} checked. PDFs opened: ${tot.pdfOpened}.` + (tot.pdfLocked ? ` 🔒 ${tot.pdfLocked} PDF still locked from: ${[...lockedFrom].join(', ')}. Add the password in Settings, then click “Retry locked PDFs”.` : ' No locked PDFs.'), err: tot.pdfLocked > 0 });
+      setMsg({ text: `Done: ${tot.inserted} new finance mails from ${tot.listed} checked. PDFs opened: ${tot.pdfOpened}.` + (tot.pdfLocked ? ` 🔒 ${tot.pdfLocked} PDF still locked from: ${[...lockedFrom].join(', ')}. Add the password in Settings, then click “Re-check PDFs”.` : ' No locked PDFs.'), err: tot.pdfLocked > 0 });
       await load();
     } catch (e) { setMsg({ text: String((e as Error).message), err: true }); }
     setBusy('');
@@ -53,13 +53,14 @@ export default function Dashboard() {
   async function retryLocked() {
     setBusy('retry'); setMsg({ text: 'Re-opening locked PDFs with saved passwords…' });
     let unlocked = 0, still = 0, remaining = 0; const from = new Set<string>();
+    const runStart = new Date().toISOString();
     try {
-      for (let i = 0; i < 20; i++) {
-        const r = await fetch('/api/retry-pdfs', { method: 'POST' }); const j = await r.json();
+      for (let i = 0; i < 50; i++) {
+        const r = await fetch('/api/retry-pdfs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ runStart }) }); const j = await r.json();
         if (!r.ok) throw new Error(j.error);
         unlocked += j.unlocked; still = j.stillLocked; remaining = j.remaining; j.lockedSenders.forEach((x: string) => from.add(x));
         setMsg({ text: `Unlocked ${unlocked} so far…` });
-        if (!j.tried || j.unlocked === 0) break; // nothing more can be opened with current passwords
+        if (!j.tried) break; // every locked / failed PDF has been re-checked once in this run
       }
       setMsg({ text: `🔓 Unlocked ${unlocked} mail(s).` + (remaining ? ` 🔒 ${remaining} still locked (from: ${[...from].join(', ')}). Check the password / sender in Settings.` : ' All PDFs are open now.'), err: remaining > 0 });
       load();
@@ -82,6 +83,7 @@ export default function Dashboard() {
   }, [mails]);
   const issues = mails.filter((m) => m.issue_type);
   const locked = mails.filter(isLocked);
+  const recheck = mails.filter((m) => isLocked(m) || m.pdf_status === 'failed');
   const pdfOpened = mails.filter((m) => m.pdf_status === 'opened');
   const inView = (m: Mail) => view === ALL || (view === ISSUES ? !!m.issue_type : view === LOCKED ? isLocked(m) : view === OPENED ? m.pdf_status === 'opened' : m.category === view);
   const shown = mails.filter((m) => inView(m) &&
@@ -105,7 +107,7 @@ export default function Dashboard() {
               {[7, 30, 90, 365].map((d) => <option key={d} value={d}>Last {d} days</option>)}
             </select>
             <button className="btn primary" onClick={fetchMails} disabled={!!busy || !google}>{busy === 'fetch' ? 'Fetching…' : '⟳ Fetch current mails'}</button>
-            {locked.length > 0 && <button className="btn" onClick={retryLocked} disabled={!!busy}>{busy === 'retry' ? 'Retrying…' : `🔓 Retry locked PDFs (${locked.length})`}</button>}
+            {recheck.length > 0 && <button className="btn" onClick={retryLocked} disabled={!!busy}>{busy === 'retry' ? 'Re-checking…' : `🔓 Re-check PDFs (${recheck.length})`}</button>}
             <button className="btn" onClick={syncSheet} disabled={!!busy || !pending}>{busy === 'sync' ? 'Updating…' : `⇪ Update Google Sheet${pending ? ` (${pending})` : ''}`}</button>
           </div>
         </div>

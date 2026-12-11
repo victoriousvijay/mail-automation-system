@@ -7,13 +7,17 @@ type PdfJs = typeof import('pdfjs-dist/legacy/build/pdf.mjs');
 let pdfjs: PdfJs | null = null;
 async function lib(): Promise<PdfJs> {
   if (!pdfjs) {
+    // Load the worker with a static import so Vercel bundles it (a string path is not traced and
+    // made every PDF fail in production). pdf.js uses globalThis.pdfjsWorker in place of a real worker.
+    const worker = await import('pdfjs-dist/legacy/build/pdf.worker.mjs');
+    (globalThis as { pdfjsWorker?: unknown }).pdfjsWorker = worker;
     pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
-    pdfjs.GlobalWorkerOptions.workerSrc = 'pdfjs-dist/legacy/build/pdf.worker.mjs';
   }
   return pdfjs;
 }
 
-export type PdfResult = { status: 'opened' | 'locked_no_password' | 'failed'; text: string };
+export type PdfResult = { status: 'opened' | 'locked_no_password' | 'failed'; text: string; error?: string };
+const errText = (e: unknown) => String((e as Error)?.message ?? e).slice(0, 120);
 
 async function readText(data: Uint8Array, password?: string): Promise<string> {
   const { getDocument } = await lib();
@@ -40,13 +44,13 @@ export async function openPdf(bytes: Uint8Array, sender: string): Promise<PdfRes
   try {
     return { status: 'opened', text: await readText(bytes.slice()) };
   } catch (e) {
-    if (!isPasswordError(e)) return { status: 'failed', text: '' };
+    if (!isPasswordError(e)) return { status: 'failed', text: '', error: errText(e) };
   }
   for (const pw of await passwordsFor(sender)) {
     try {
       return { status: 'opened', text: await readText(bytes.slice(), pw) };
     } catch (e) {
-      if (!isPasswordError(e)) return { status: 'failed', text: '' };
+      if (!isPasswordError(e)) return { status: 'failed', text: '', error: errText(e) };
     }
   }
   return { status: 'locked_no_password', text: '' };
