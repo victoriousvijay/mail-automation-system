@@ -108,6 +108,8 @@ export default function Dashboard() {
             </select>
             <button className="btn primary" onClick={fetchMails} disabled={!!busy || !google}>{busy === 'fetch' ? 'Fetching…' : '⟳ Fetch current mails'}</button>
             {recheck.length > 0 && <button className="btn" onClick={retryLocked} disabled={!!busy}>{busy === 'retry' ? 'Re-checking…' : `🔓 Re-check PDFs (${recheck.length})`}</button>}
+            <a className="btn" href="/api/sheet" target="_blank" rel="noopener noreferrer">📊 Open Sheet ↗</a>
+            <a className="btn" href="/logs">📜 Logs</a>
             <button className="btn" onClick={syncSheet} disabled={!!busy || !pending}>{busy === 'sync' ? 'Updating…' : `⇪ Update Google Sheet${pending ? ` (${pending})` : ''}`}</button>
           </div>
         </div>

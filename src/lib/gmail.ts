@@ -41,7 +41,9 @@ function bodyText(msg: gmail_v1.Schema$Message): string {
 export interface FetchResult {
   listed: number; inserted: number; skipped: number; pdfOpened: number; pdfLocked: number;
   lockedSenders: string[]; hasMore: boolean; nextPageToken?: string;
+  pdfs: PdfLog[]; // one entry per mail that had PDFs, for the Activity log
 }
+export interface PdfLog { date: string; from: string; subject: string; status: string; files: string | null }
 
 type Gmail = gmail_v1.Gmail;
 interface PdfRead { text: string; status: string; files: string | null; opened: number; locked: number }
@@ -77,7 +79,7 @@ export async function fetchNewMails(pageToken?: string, days?: number): Promise<
   const { data: existing } = await db().from('mails').select('message_id').in('message_id', ids.length ? ids : ['-']);
   const known = new Set((existing ?? []).map((r) => r.message_id));
 
-  const res: FetchResult = { listed: ids.length, inserted: 0, skipped: 0, pdfOpened: 0, pdfLocked: 0, lockedSenders: [], hasMore: !!list.data.nextPageToken, nextPageToken: list.data.nextPageToken ?? undefined };
+  const res: FetchResult = { listed: ids.length, inserted: 0, skipped: 0, pdfOpened: 0, pdfLocked: 0, lockedSenders: [], pdfs: [], hasMore: !!list.data.nextPageToken, nextPageToken: list.data.nextPageToken ?? undefined };
   const lockedSenders = new Set<string>();
 
   for (const id of ids) {
@@ -93,6 +95,7 @@ export async function fetchNewMails(pageToken?: string, days?: number): Promise<
     const pdf = await readPdfs(gmail, msg, from);
     res.pdfOpened += pdf.opened; res.pdfLocked += pdf.locked;
     if (pdf.locked) lockedSenders.add(senderAddress(from));
+    if (pdf.files) res.pdfs.push({ date: new Date(Number(msg.internalDate)).toISOString(), from: senderAddress(from), subject: subject.slice(0, 120), status: pdf.status, files: pdf.files });
 
     const text = `${subject} ${body} ${pdf.text}`;
     const counterparty = senderAddress(sentByUs ? to : from);
@@ -126,7 +129,7 @@ export async function fetchNewMails(pageToken?: string, days?: number): Promise<
   return res;
 }
 
-export interface RetryResult { tried: number; unlocked: number; stillLocked: number; lockedSenders: string[]; remaining: number }
+export interface RetryResult { tried: number; unlocked: number; stillLocked: number; lockedSenders: string[]; remaining: number; pdfs: PdfLog[] }
 
 // Re-check PDFs that were locked (after a password is added) or that failed to open.
 // Only the database row is updated; rows already written to the Google Sheet are never changed.
@@ -134,7 +137,7 @@ export interface RetryResult { tried: number; unlocked: number; stillLocked: num
 const RECHECK = ['locked_no_password', 'partial', 'failed'];
 export async function retryLockedPdfs(runStart: string): Promise<RetryResult> {
   const gmail = google.gmail({ version: 'v1', auth: await authedClient() });
-  const res: RetryResult = { tried: 0, unlocked: 0, stillLocked: 0, lockedSenders: [], remaining: 0 };
+  const res: RetryResult = { tried: 0, unlocked: 0, stillLocked: 0, lockedSenders: [], remaining: 0, pdfs: [] };
   const { data, error } = await db().from('mails').select('message_id')
     .in('pdf_status', RECHECK)
     .or(`pdf_retried_at.is.null,pdf_retried_at.lt.${runStart}`)
@@ -147,6 +150,7 @@ export async function retryLockedPdfs(runStart: string): Promise<RetryResult> {
     const msg = (await gmail.users.messages.get({ userId: 'me', id: r.message_id, format: 'full' })).data;
     const from = header(msg, 'From'), subject = header(msg, 'Subject');
     const pdf = await readPdfs(gmail, msg, from);
+    res.pdfs.push({ date: new Date(Number(msg.internalDate)).toISOString(), from: senderAddress(from), subject: subject.slice(0, 120), status: pdf.status, files: pdf.files });
     const update: Record<string, unknown> = { pdf_status: pdf.status, pdf_files: pdf.files, pdf_retried_at: new Date().toISOString() };
     if (pdf.text) {
       update.attachment_details = maskNumbers(pdf.text.slice(0, 1000));

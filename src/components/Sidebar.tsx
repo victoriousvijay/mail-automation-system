@@ -10,6 +10,8 @@ export function Sidebar({ items, active, onPick }: { items?: { key: string; labe
         </button>
       ))}
       <div style={{ flex: 1 }} />
+      <a className="nav" href="/api/sheet" target="_blank" rel="noopener noreferrer">📊 Open Google Sheet ↗</a>
+      <Link className="nav" href="/logs">📜 Activity log</Link>
       <Link className="nav" href="/settings">Settings</Link>
       <button className="nav" onClick={async () => { await fetch('/api/logout', { method: 'POST' }); location.href = '/login'; }}>Sign out</button>
     </aside>
