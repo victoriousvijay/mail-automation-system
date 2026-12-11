@@ -4,7 +4,8 @@ import { Sidebar } from '@/components/Sidebar';
 
 // Senders that send password-protected PDFs, taken from the company mailbox.
 const PRESETS = [
-  { label: 'HPCL / IOCL payment advice (HDFC)', sender_match: '@hdfcbank' },
+  { label: 'HPCL payment advice (HDFC corporate netbanking)', sender_match: 'corporatenetbanking.automailer@hdfcbank' },
+  { label: 'HPCL / IOCL payment advice (HDFC eNet advice)', sender_match: 'enetadvicemailing@hdfcbank' },
   { label: 'IOCL payment advice', sender_match: 'indianoil.in' },
   { label: 'Axis Bank statement', sender_match: 'statements@axis' },
   { label: 'AU Bank statement', sender_match: 'estatements@aubank.in' },
