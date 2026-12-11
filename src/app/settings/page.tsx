@@ -9,7 +9,7 @@ const PRESETS = [
   { label: 'Axis Bank statement', sender_match: 'statements@axis' },
   { label: 'AU Bank statement', sender_match: 'estatements@aubank.in' },
   { label: 'ICICI account statement', sender_match: 'estatement@icici' },
-  { label: 'ICICI corporate statement', sender_match: 'corpstmnts@icici' },
+  { label: 'ICICI corporate statement', sender_match: 'stmnts@icici' },
   { label: 'ICICI credit card statement', sender_match: 'credit_cards@icici' },
 ];
 
