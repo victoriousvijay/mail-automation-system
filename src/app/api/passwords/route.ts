@@ -1,14 +1,20 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/supabase';
-import { encrypt } from '@/lib/crypto';
+import { decrypt, encrypt } from '@/lib/crypto';
 import { fail } from '@/lib/api';
 
-// Returns labels only. The password value never leaves the server after it is saved.
+// Returns labels and the password LENGTH only (to spot a wrong / autofilled password).
+// The password value never leaves the server after it is saved.
 export async function GET() {
   try {
-    const { data, error } = await db().from('pdf_passwords').select('id,label,sender_match,created_at').order('id');
+    const { data, error } = await db().from('pdf_passwords').select('id,label,sender_match,created_at,secret_enc').order('id');
     if (error) throw error;
-    return NextResponse.json({ passwords: data });
+    const passwords = (data ?? []).map(({ secret_enc, ...p }) => {
+      let pw_length: number | null = null;
+      try { pw_length = decrypt(secret_enc).length; } catch { /* unreadable */ }
+      return { ...p, pw_length };
+    });
+    return NextResponse.json({ passwords });
   } catch (e) { return fail(e); }
 }
 export async function POST(req: NextRequest) {

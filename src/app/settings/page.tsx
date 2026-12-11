@@ -14,7 +14,7 @@ const PRESETS = [
   { label: 'ICICI credit card statement', sender_match: 'credit_cards@icici' },
 ];
 
-interface Pw { id: number; label: string; sender_match: string; created_at: string }
+interface Pw { id: number; label: string; sender_match: string; created_at: string; pw_length: number | null }
 export default function Settings() {
   const [list, setList] = useState<Pw[]>([]);
   const [form, setForm] = useState({ label: '', sender_match: '', password: '' });
@@ -86,7 +86,7 @@ export default function Settings() {
               <label className="field">Sender contains<input value={form.sender_match} onChange={(e) => setForm({ ...form, sender_match: e.target.value })} placeholder="hdfcbank.net" /></label>
               <label className="field">PDF password
                 <div style={{ display: 'flex', gap: 6 }}>
-                  <input style={{ flex: 1 }} type={show ? 'text' : 'password'} autoComplete="off" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
+                  <input style={{ flex: 1 }} type={show ? 'text' : 'password'} autoComplete="new-password" name="pdf-file-password" data-lpignore="true" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
                   <button type="button" className="btn" onClick={() => setShow(!show)} aria-label={show ? 'Hide password' : 'Show password'}>{show ? '🙈 Hide' : '👁 Show'}</button>
                 </div>
               </label>
@@ -104,14 +104,15 @@ export default function Settings() {
                   <td><input value={edit.label} onChange={(e) => setEdit({ ...edit, label: e.target.value })} style={{ width: '100%' }} /></td>
                   <td><input value={edit.sender_match} onChange={(e) => setEdit({ ...edit, sender_match: e.target.value })} style={{ width: '100%' }} />
                     <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
-                      <input style={{ flex: 1 }} type={showEdit ? 'text' : 'password'} autoComplete="off" placeholder="New password (leave empty to keep the old one)" value={edit.password} onChange={(e) => setEdit({ ...edit, password: e.target.value })} />
+                      <input style={{ flex: 1 }} type={showEdit ? 'text' : 'password'} autoComplete="new-password" name="pdf-file-password" data-lpignore="true" placeholder="New password (leave empty to keep the old one)" value={edit.password} onChange={(e) => setEdit({ ...edit, password: e.target.value })} />
+                      {edit.password && <span className="sub" style={{ alignSelf: 'center' }}>{edit.password.length} chars</span>}
                       <button type="button" className="btn" onClick={() => setShowEdit(!showEdit)}>{showEdit ? '🙈 Hide' : '👁 Show'}</button>
                     </div></td>
                   <td>{new Date(p.created_at).toLocaleDateString('en-IN')}</td>
                   <td style={{ whiteSpace: 'nowrap' }}><button className="btn primary" onClick={saveEdit} disabled={!edit.label || !edit.sender_match}>Save</button> <button className="btn" onClick={() => { setEdit(null); setShowEdit(false); }}>Cancel</button></td>
                 </tr>
               ) : (
-                <tr key={p.id}><td>{p.label}</td><td>{p.sender_match}</td><td>{new Date(p.created_at).toLocaleDateString('en-IN')}</td>
+                <tr key={p.id}><td>{p.label}</td><td>{p.sender_match}<div className="sub">Password: {p.pw_length ?? '?'} characters</div></td><td>{new Date(p.created_at).toLocaleDateString('en-IN')}</td>
                   <td style={{ whiteSpace: 'nowrap' }}><button className="btn" onClick={() => { setEdit({ id: p.id, label: p.label, sender_match: p.sender_match, password: '' }); setShowEdit(false); }}>✏️ Edit</button> <button className="btn" onClick={() => remove(p.id)}>Delete</button></td></tr>
               ))}</tbody>
             </table>
