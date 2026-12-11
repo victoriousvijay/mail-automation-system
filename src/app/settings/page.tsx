@@ -1,0 +1,73 @@
+'use client';
+import { useEffect, useState } from 'react';
+import { Sidebar } from '@/components/Sidebar';
+
+interface Pw { id: number; label: string; sender_match: string; created_at: string }
+export default function Settings() {
+  const [list, setList] = useState<Pw[]>([]);
+  const [form, setForm] = useState({ label: '', sender_match: '', password: '' });
+  const [msg, setMsg] = useState<{ text: string; err?: boolean } | null>(null);
+  const [google, setGoogle] = useState<boolean | null>(null);
+
+  async function load() {
+    const r = await fetch('/api/passwords'); const j = await r.json();
+    if (r.ok) setList(j.passwords); else setMsg({ text: j.error, err: true });
+    const m = await fetch('/api/mails?days=1'); if (m.ok) setGoogle((await m.json()).googleConnected);
+  }
+  useEffect(() => {
+    load();
+    const g = new URLSearchParams(location.search).get('google');
+    if (g === 'connected') setMsg({ text: 'Google account connected.' });
+    else if (g) setMsg({ text: 'Google connection failed. Try again (allow all permissions).', err: true });
+  }, []);
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    const r = await fetch('/api/passwords', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(form) });
+    const j = await r.json();
+    if (!r.ok) return setMsg({ text: j.error, err: true });
+    setForm({ label: '', sender_match: '', password: '' }); setMsg({ text: 'Saved (encrypted). PDFs from this sender will now open automatically.' }); load();
+  }
+  async function remove(id: number) {
+    if (!confirm('Delete this saved password?')) return;
+    await fetch(`/api/passwords?id=${id}`, { method: 'DELETE' }); load();
+  }
+
+  return (
+    <div className="shell">
+      <Sidebar />
+      <main className="main">
+        <div className="top"><div><h1>Settings</h1><p>Google connection and PDF passwords.</p></div></div>
+        {msg && <div className={`toast ${msg.err ? 'err' : ''}`}>{msg.text}</div>}
+        <div className="grid2">
+          <section className="panel">
+            <h2>Google account</h2>
+            <div style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div>Status: {google === null ? '…' : google ? <span className="pill ok">connected</span> : <span className="pill lock">not connected</span>}</div>
+              <div className="sub">Read-only Gmail access + edit access to the Google Sheet. The token is stored encrypted.</div>
+              <a className="btn primary" style={{ alignSelf: 'flex-start' }} href="/api/google/connect">{google ? 'Reconnect Google' : 'Connect Google'}</a>
+            </div>
+          </section>
+          <section className="panel">
+            <h2>Add PDF password</h2>
+            <form onSubmit={save} style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <label className="field">Label<input value={form.label} onChange={(e) => setForm({ ...form, label: e.target.value })} placeholder="HPCL payment advice (HDFC)" /></label>
+              <label className="field">Sender contains<input value={form.sender_match} onChange={(e) => setForm({ ...form, sender_match: e.target.value })} placeholder="hdfcbank.net" /></label>
+              <label className="field">PDF password<input type="password" autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} /></label>
+              <button className="btn primary" style={{ alignSelf: 'flex-start' }} disabled={!form.label || !form.sender_match || !form.password}>Save password</button>
+              <div className="sub">Stored AES-256 encrypted. It is never shown again; to change it, delete and add again.</div>
+            </form>
+          </section>
+        </div>
+        <section className="panel">
+          <h2>Saved PDF passwords <span className="pill">{list.length}</span></h2>
+          {list.length === 0 ? <div className="empty">None yet.</div> : (
+            <table><thead><tr><th>Label</th><th>Sender contains</th><th>Added</th><th /></tr></thead>
+              <tbody>{list.map((p) => <tr key={p.id}><td>{p.label}</td><td>{p.sender_match}</td><td>{new Date(p.created_at).toLocaleDateString('en-IN')}</td><td><button className="btn" onClick={() => remove(p.id)}>Delete</button></td></tr>)}</tbody>
+            </table>
+          )}
+        </section>
+      </main>
+    </div>
+  );
+}
