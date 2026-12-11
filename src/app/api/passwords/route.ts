@@ -28,3 +28,15 @@ export async function DELETE(req: NextRequest) {
     return NextResponse.json({ ok: true });
   } catch (e) { return fail(e); }
 }
+// Edit label / sender; the password is replaced only when a new one is typed.
+export async function PATCH(req: NextRequest) {
+  try {
+    const { id, label, sender_match, password } = await req.json();
+    if (!Number(id) || !label || !sender_match) return fail('id, label and sender_match are required', 400);
+    const update: Record<string, string> = { label: String(label).slice(0, 100), sender_match: String(sender_match).toLowerCase().trim() };
+    if (password) update.secret_enc = encrypt(String(password));
+    const { error } = await db().from('pdf_passwords').update(update).eq('id', Number(id));
+    if (error) throw error;
+    return NextResponse.json({ ok: true });
+  } catch (e) { return fail(e); }
+}

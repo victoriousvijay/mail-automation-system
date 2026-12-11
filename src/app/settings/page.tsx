@@ -20,6 +20,8 @@ export default function Settings() {
   const [msg, setMsg] = useState<{ text: string; err?: boolean } | null>(null);
   const [google, setGoogle] = useState<boolean | null>(null);
   const [show, setShow] = useState(false);
+  const [edit, setEdit] = useState<{ id: number; label: string; sender_match: string; password: string } | null>(null);
+  const [showEdit, setShowEdit] = useState(false);
 
   async function load() {
     const r = await fetch('/api/passwords'); const j = await r.json();
@@ -39,6 +41,14 @@ export default function Settings() {
     const j = await r.json();
     if (!r.ok) return setMsg({ text: j.error, err: true });
     setForm({ label: '', sender_match: '', password: '' }); setMsg({ text: 'Saved (encrypted). PDFs from this sender will now open automatically.' }); load();
+  }
+  async function saveEdit() {
+    if (!edit) return;
+    const r = await fetch('/api/passwords', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(edit) });
+    const j = await r.json();
+    if (!r.ok) return setMsg({ text: j.error, err: true });
+    setMsg({ text: edit.password ? 'Updated, with the new password.' : 'Updated. Password kept as before.' });
+    setEdit(null); setShowEdit(false); load();
   }
   async function remove(id: number) {
     if (!confirm('Delete this saved password?')) return;
@@ -88,7 +98,21 @@ export default function Settings() {
           <h2>Saved PDF passwords <span className="pill">{list.length}</span></h2>
           {list.length === 0 ? <div className="empty">None yet.</div> : (
             <table><thead><tr><th>Label</th><th>Sender contains</th><th>Added</th><th /></tr></thead>
-              <tbody>{list.map((p) => <tr key={p.id}><td>{p.label}</td><td>{p.sender_match}</td><td>{new Date(p.created_at).toLocaleDateString('en-IN')}</td><td><button className="btn" onClick={() => remove(p.id)}>Delete</button></td></tr>)}</tbody>
+              <tbody>{list.map((p) => edit?.id === p.id ? (
+                <tr key={p.id}>
+                  <td><input value={edit.label} onChange={(e) => setEdit({ ...edit, label: e.target.value })} style={{ width: '100%' }} /></td>
+                  <td><input value={edit.sender_match} onChange={(e) => setEdit({ ...edit, sender_match: e.target.value })} style={{ width: '100%' }} />
+                    <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                      <input style={{ flex: 1 }} type={showEdit ? 'text' : 'password'} autoComplete="off" placeholder="New password (leave empty to keep the old one)" value={edit.password} onChange={(e) => setEdit({ ...edit, password: e.target.value })} />
+                      <button type="button" className="btn" onClick={() => setShowEdit(!showEdit)}>{showEdit ? '🙈 Hide' : '👁 Show'}</button>
+                    </div></td>
+                  <td>{new Date(p.created_at).toLocaleDateString('en-IN')}</td>
+                  <td style={{ whiteSpace: 'nowrap' }}><button className="btn primary" onClick={saveEdit} disabled={!edit.label || !edit.sender_match}>Save</button> <button className="btn" onClick={() => { setEdit(null); setShowEdit(false); }}>Cancel</button></td>
+                </tr>
+              ) : (
+                <tr key={p.id}><td>{p.label}</td><td>{p.sender_match}</td><td>{new Date(p.created_at).toLocaleDateString('en-IN')}</td>
+                  <td style={{ whiteSpace: 'nowrap' }}><button className="btn" onClick={() => { setEdit({ id: p.id, label: p.label, sender_match: p.sender_match, password: '' }); setShowEdit(false); }}>✏️ Edit</button> <button className="btn" onClick={() => remove(p.id)}>Delete</button></td></tr>
+              ))}</tbody>
             </table>
           )}
         </section>
