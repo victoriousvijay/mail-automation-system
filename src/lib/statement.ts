@@ -73,6 +73,7 @@ export function parseStatement(lines: string[]): Txn[] {
     const date = parseDate(rec)!;
     const amounts = [...rec.matchAll(MONEY_RE)].map((m) => ({ tok: m[0], v: money(m[0]) }));
     if (amounts.length < 2) continue; // need an amount and a balance
+    if (amounts.some((x) => Math.abs(x.v) >= 1e11)) continue; // misread number, never a real amount
     const balance = amounts[amounts.length - 1].v;
     const moves = amounts.slice(0, -1).map((a) => Math.abs(a.v)).filter((v) => v > 0);
     let debit = 0, credit = 0;

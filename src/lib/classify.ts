@@ -102,13 +102,22 @@ export function detectIssue(subject: string, body: string): Issue | null {
 }
 
 // Amount extraction: prefers labelled amounts, falls back to the first Rs/INR amount.
+// A plain digit run of 9+ characters with no comma/decimal is a document / reference number, not money.
+const looksLikeId = (raw: string) => /^\d{9,}$/.test(raw);
+const MAX_AMOUNT = 1e11; // ₹10,000 crore: anything bigger is a misread number
+
 export function extractAmount(text: string): number | null {
-  const labelled = text.match(/(?:net amount|total amount|amount paid|payment amount|amount of|amount)\s*[:\-]?\s*(?:rs\.?|inr|₹)?\s*([\d,]+(?:\.\d{1,2})?)/i);
-  const loose = text.match(/(?:rs\.?|inr|₹)\s*([\d,]+(?:\.\d{1,2})?)/i);
-  const raw = (labelled ?? loose)?.[1];
-  if (!raw) return null;
-  const n = Number(raw.replace(/,/g, ''));
-  return Number.isFinite(n) && n > 0 ? n : null;
+  const labelled = /(?:net amount|total amount|amount paid|payment amount|amount of|amount)\s*[:\-]?\s*(?:rs\.?|inr|₹)?\s*([\d,]+(?:\.\d{1,2})?)/gi;
+  const currency = /(?:rs\.?|inr|₹)\s*([\d,]+(?:\.\d{1,2})?)/gi;
+  for (const re of [labelled, currency]) {
+    for (const m of text.matchAll(re)) {
+      const raw = m[1].replace(/[,.]$/, '');
+      if (looksLikeId(raw)) continue;
+      const n = Number(raw.replace(/,/g, ''));
+      if (Number.isFinite(n) && n > 0 && n < MAX_AMOUNT) return n;
+    }
+  }
+  return null;
 }
 
 // Mask long digit runs (account / card numbers) so they never reach the sheet in full.
