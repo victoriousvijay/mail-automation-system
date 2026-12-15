@@ -29,15 +29,27 @@ export default function Dashboard() {
   }, [days]);
   useEffect(() => { load(); }, [load]);
 
+  // Gmail allows only so many requests per minute. On a quota error, wait a minute and retry the same step.
+  async function postStep(url: string, body: unknown, label: string) {
+    for (let attempt = 0; ; attempt++) {
+      const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const j = await r.json();
+      if (r.ok) return j;
+      if (!/quota|rate ?limit|too many requests|429/i.test(String(j.error)) || attempt >= 5) throw new Error(j.error);
+      for (let s = 65; s > 0; s--) {
+        setMsg({ text: `⏳ Gmail's per-minute limit reached. ${label} continues automatically in ${s}s (nothing is lost)…` });
+        await new Promise((res) => setTimeout(res, 1000));
+      }
+    }
+  }
+
   async function fetchMails() {
     setBusy('fetch'); setMsg({ text: 'Fetching mails from Gmail…' });
     let pageToken: string | undefined, tot = { inserted: 0, listed: 0, pdfOpened: 0, pdfLocked: 0 };
     const lockedFrom = new Set<string>();
     try {
-      for (let i = 0; i < 25; i++) {
-        const r = await fetch('/api/fetch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pageToken, days }) });
-        const j = await r.json();
-        if (!r.ok) throw new Error(j.error);
+      for (let i = 0; i < 60; i++) {
+        const j = await postStep('/api/fetch', { pageToken, days }, 'Fetching');
         tot = { inserted: tot.inserted + j.inserted, listed: tot.listed + j.listed, pdfOpened: tot.pdfOpened + j.pdfOpened, pdfLocked: tot.pdfLocked + j.pdfLocked };
         (j.lockedSenders ?? []).forEach((x: string) => lockedFrom.add(x));
         setMsg({ text: `Checked ${tot.listed} mails · ${tot.inserted} new · PDFs opened ${tot.pdfOpened} · locked ${tot.pdfLocked}…` });
@@ -56,8 +68,7 @@ export default function Dashboard() {
     const runStart = new Date().toISOString();
     try {
       for (let i = 0; i < 50; i++) {
-        const r = await fetch('/api/retry-pdfs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ runStart }) }); const j = await r.json();
-        if (!r.ok) throw new Error(j.error);
+        const j = await postStep('/api/retry-pdfs', { runStart }, 'Re-check');
         unlocked += j.unlocked; still = j.stillLocked; remaining = j.remaining; j.lockedSenders.forEach((x: string) => from.add(x));
         setMsg({ text: `Unlocked ${unlocked} so far…` });
         if (!j.tried) break; // every locked / failed PDF has been re-checked once in this run
