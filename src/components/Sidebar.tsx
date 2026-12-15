@@ -11,6 +11,7 @@ export function Sidebar({ items, active, onPick }: { items?: { key: string; labe
       ))}
       <div style={{ flex: 1 }} />
       <a className="nav" href="/api/sheet" target="_blank" rel="noopener noreferrer">📊 Open Google Sheet ↗</a>
+      <Link className="nav" href="/employees">👷 Employees</Link>
       <Link className="nav" href="/salary">💰 Salary &amp; staff</Link>
       <Link className="nav" href="/logs">📜 Activity log</Link>
       <Link className="nav" href="/settings">Settings</Link>
