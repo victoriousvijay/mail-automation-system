@@ -16,20 +16,32 @@ async function lib(): Promise<PdfJs> {
   return pdfjs;
 }
 
-export type PdfResult = { status: 'opened' | 'locked_no_password' | 'failed'; text: string; error?: string };
+// text: whole PDF on one line (for amounts/references); lines: one entry per printed line (for statements)
+export type PdfResult = { status: 'opened' | 'locked_no_password' | 'failed'; text: string; lines?: string[]; error?: string };
 const errText = (e: unknown) => String((e as Error)?.message ?? e).slice(0, 120);
 
-async function readText(data: Uint8Array, password?: string): Promise<string> {
+// Rebuild printed lines from pdf.js text items (same y = same line, left to right).
+async function readLines(data: Uint8Array, password?: string): Promise<string[]> {
   const { getDocument } = await lib();
   const doc = await getDocument({ data, password, isEvalSupported: false, useSystemFonts: true, verbosity: 0 }).promise;
-  const pages: string[] = [];
-  for (let i = 1; i <= Math.min(doc.numPages, 10); i++) {
+  const out: string[] = [];
+  for (let i = 1; i <= Math.min(doc.numPages, 40); i++) {
     const content = await (await doc.getPage(i)).getTextContent();
-    pages.push(content.items.map((it) => ('str' in it ? it.str : '')).join(' '));
+    const rows: { y: number; parts: { x: number; s: string }[] }[] = [];
+    for (const it of content.items) {
+      if (!('str' in it) || !it.str.trim()) continue;
+      const x = it.transform[4], y = it.transform[5];
+      let row = rows.find((r) => Math.abs(r.y - y) < 3);
+      if (!row) { row = { y, parts: [] }; rows.push(row); }
+      row.parts.push({ x, s: it.str.trim() });
+    }
+    rows.sort((a, b) => b.y - a.y);
+    for (const r of rows) out.push(r.parts.sort((a, b) => a.x - b.x).map((p) => p.s).join(' ').replace(/\s+/g, ' '));
   }
   await doc.destroy();
-  return pages.join('\n').replace(/\s+/g, ' ').trim();
+  return out;
 }
+const ok = (lines: string[]): PdfResult => ({ status: 'opened', text: lines.join(' ').replace(/\s+/g, ' ').trim(), lines });
 
 const isPasswordError = (e: unknown) => (e as { name?: string })?.name === 'PasswordException';
 
@@ -42,13 +54,13 @@ export async function passwordsFor(sender: string): Promise<string[]> {
 
 export async function openPdf(bytes: Uint8Array, sender: string): Promise<PdfResult> {
   try {
-    return { status: 'opened', text: await readText(bytes.slice()) };
+    return ok(await readLines(bytes.slice()));
   } catch (e) {
     if (!isPasswordError(e)) return { status: 'failed', text: '', error: errText(e) };
   }
   for (const pw of await passwordsFor(sender)) {
     try {
-      return { status: 'opened', text: await readText(bytes.slice(), pw) };
+      return ok(await readLines(bytes.slice(), pw));
     } catch (e) {
       if (!isPasswordError(e)) return { status: 'failed', text: '', error: errText(e) };
     }

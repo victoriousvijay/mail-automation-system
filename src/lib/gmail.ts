@@ -3,6 +3,7 @@ import { authedClient } from './google';
 import { db, getSetting, setSetting } from './supabase';
 import { classify, detectIssue, extractAmount, extractReference, maskNumbers } from './classify';
 import { openPdf } from './pdf';
+import { accountLabel, parseStatement } from './statement';
 import { describePdfs, overallPdfStatus, senderAddress, type OnePdf } from './pdf-status';
 
 // Finance / accounts / invoice / legal / government / company-notice mails.
@@ -46,25 +47,40 @@ export interface FetchResult {
 export interface PdfLog { date: string; from: string; subject: string; status: string; files: string | null }
 
 type Gmail = gmail_v1.Gmail;
-interface PdfRead { text: string; status: string; files: string | null; opened: number; locked: number }
+interface PdfRead { lines: string[]; text: string; status: string; files: string | null; opened: number; locked: number }
 
 // Download and open every PDF on a message (auto-unlocks with saved passwords for this sender).
 async function readPdfs(gmail: Gmail, msg: gmail_v1.Schema$Message, from: string): Promise<PdfRead> {
   const parts = walk(msg.payload).filter((p) => /\.pdf$/i.test(p.filename ?? '') && p.body?.attachmentId).slice(0, 5);
   const results: OnePdf[] = [];
   let text = '';
+  const lines: string[] = [];
   for (const p of parts) {
     if ((p.body?.size ?? 0) > 8_000_000) { results.push({ file: p.filename!, status: 'failed', error: 'file over 8 MB' }); continue; }
     const att = await gmail.users.messages.attachments.get({ userId: 'me', messageId: msg.id!, id: p.body!.attachmentId! });
     const r = await openPdf(new Uint8Array(b64(att.data.data)), from);
     results.push({ file: p.filename!, status: r.status, error: r.error });
-    if (r.status === 'opened') text += ` [${p.filename}] ${r.text}`;
+    if (r.status === 'opened') { text += ` [${p.filename}] ${r.text}`; lines.push(...(r.lines ?? [])); }
   }
   return {
-    text, status: overallPdfStatus(results), files: describePdfs(results),
+    lines, text, status: overallPdfStatus(results), files: describePdfs(results),
     opened: results.filter((r) => r.status === 'opened').length,
     locked: results.filter((r) => r.status === 'locked_no_password').length,
   };
+}
+
+// Bank statements: store every transaction (replacing any earlier parse of the same mail).
+async function saveStatement(messageId: string, org: string | null, subject: string, files: string | null, lines: string[]): Promise<number> {
+  const txns = parseStatement(lines);
+  await db().from('statement_txns').delete().eq('message_id', messageId);
+  if (!txns.length) return 0;
+  const account = accountLabel(org, subject, files);
+  const { error } = await db().from('statement_txns').insert(txns.map((t) => ({
+    message_id: messageId, account, txn_date: t.date, narration: t.narration, payee: t.payee,
+    debit: t.debit, credit: t.credit, balance: t.balance, salary_keyword: t.salary,
+  })));
+  if (error) throw error;
+  return txns.length;
 }
 
 export async function fetchNewMails(pageToken?: string, days?: number): Promise<FetchResult> {
@@ -121,6 +137,7 @@ export async function fetchNewMails(pageToken?: string, days?: number): Promise<
     };
     const { error } = await db().from('mails').upsert(row);
     if (error) throw error;
+    if (row.category === 'Bank Statements' && pdf.lines.length) await saveStatement(id, row.organisation, subject, pdf.files, pdf.lines);
     res.inserted++;
   }
 
@@ -138,7 +155,7 @@ const RECHECK = ['locked_no_password', 'partial', 'failed'];
 export async function retryLockedPdfs(runStart: string): Promise<RetryResult> {
   const gmail = google.gmail({ version: 'v1', auth: await authedClient() });
   const res: RetryResult = { tried: 0, unlocked: 0, stillLocked: 0, lockedSenders: [], remaining: 0, pdfs: [] };
-  const { data, error } = await db().from('mails').select('message_id')
+  const { data, error } = await db().from('mails').select('message_id, category, organisation')
     .in('pdf_status', RECHECK)
     .or(`pdf_retried_at.is.null,pdf_retried_at.lt.${runStart}`)
     .order('received_at', { ascending: false }).limit(10);
@@ -160,6 +177,7 @@ export async function retryLockedPdfs(runStart: string): Promise<RetryResult> {
     }
     const { error: e } = await db().from('mails').update(update).eq('message_id', r.message_id);
     if (e) throw e;
+    if (r.category === 'Bank Statements' && pdf.lines.length) await saveStatement(r.message_id, r.organisation, subject, pdf.files, pdf.lines);
     if (pdf.locked) { res.stillLocked++; still.add(senderAddress(from)); } else if (pdf.opened) res.unlocked++;
   }
   const { count } = await db().from('mails').select('message_id', { count: 'exact', head: true }).in('pdf_status', ['locked_no_password', 'partial']);

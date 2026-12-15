@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { syncToSheet } from '@/lib/sheets';
 import { db } from '@/lib/supabase';
-import { fail } from '@/lib/api';
+import { errMsg, fail } from '@/lib/api';
 export const maxDuration = 60;
 
 const LOCK = 'sheet_sync_lock';
@@ -25,7 +25,7 @@ export async function POST() {
     if (log) await db().from('sync_log').update({ finished_at: new Date().toISOString(), synced: r.appended, details: r }).eq('id', log.id);
     return NextResponse.json(r);
   } catch (e) {
-    if (log) await db().from('sync_log').update({ finished_at: new Date().toISOString(), error: String(e) }).eq('id', log.id);
+    if (log) await db().from('sync_log').update({ finished_at: new Date().toISOString(), error: errMsg(e) }).eq('id', log.id);
     return fail(e);
   } finally {
     await releaseLock();

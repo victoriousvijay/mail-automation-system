@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { fetchNewMails } from '@/lib/gmail';
 import { db } from '@/lib/supabase';
-import { fail } from '@/lib/api';
+import { errMsg, fail } from '@/lib/api';
 export const maxDuration = 60;
 export async function POST(req: NextRequest) {
   const { pageToken, days } = await req.json().catch(() => ({}));
@@ -12,7 +12,7 @@ export async function POST(req: NextRequest) {
     if (log) await db().from('sync_log').update({ finished_at: new Date().toISOString(), fetched: r.listed, inserted: r.inserted, details: { days: d ?? null, skipped: r.skipped, pdfOpened: r.pdfOpened, pdfLocked: r.pdfLocked, lockedSenders: r.lockedSenders, pdfs: r.pdfs } }).eq('id', log.id);
     return NextResponse.json(r);
   } catch (e) {
-    if (log) await db().from('sync_log').update({ finished_at: new Date().toISOString(), error: String(e) }).eq('id', log.id);
+    if (log) await db().from('sync_log').update({ finished_at: new Date().toISOString(), error: errMsg(e) }).eq('id', log.id);
     return fail(e);
   }
 }
