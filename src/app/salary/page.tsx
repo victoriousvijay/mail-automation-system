@@ -2,6 +2,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Sidebar } from '@/components/Sidebar';
 
+interface PTxn { account: string; txn_date: string; narration: string; payee: string; debit: number; credit: number }
+interface PMail { received_at: string; direction: string; organisation: string | null; subject: string; amount: number | null; thread_id: string; pdf_status: string }
+interface Person { name: string; txns: PTxn[]; months: Record<string, { paid: number; received: number; count: number }>; mails: PMail[] }
 interface Payee { payee: string; byMonth: Record<string, number>; total: number; count: number; accounts: string[]; samples: string[]; keyword: boolean; staff: boolean }
 const inr = (n: number) => (n ? `₹${n.toLocaleString('en-IN', { maximumFractionDigits: 0 })}` : '—');
 const monthName = (m: string) => new Date(`${m}-01T00:00:00`).toLocaleDateString('en-IN', { month: 'short', year: '2-digit' });
@@ -12,6 +15,17 @@ export default function Salary() {
   const [st, setSt] = useState({ total: 0, opened: 0 });
   const [q, setQ] = useState('');
   const [err, setErr] = useState('');
+  const [who, setWho] = useState('');
+  const [person, setPerson] = useState<Person | null>(null);
+  const [searching, setSearching] = useState(false);
+  async function findPerson(e: React.FormEvent) {
+    e.preventDefault();
+    setSearching(true);
+    const r = await fetch(`/api/salary/person?name=${encodeURIComponent(who)}`); const j = await r.json();
+    setSearching(false);
+    if (!r.ok) { setErr(j.error); setPerson(null); return; }
+    setErr(''); setPerson(j);
+  }
   async function load() {
     const r = await fetch('/api/salary'); const j = await r.json();
     if (!r.ok) return setErr(j.error);
@@ -39,6 +53,53 @@ export default function Salary() {
           <div className="toast err">🔒 {st.total - st.opened} of {st.total} bank statements are still locked, so their payments are missing here.
             Add the statement password in <a href="/settings">Settings</a>, then press “Re-check PDFs” on the dashboard.</div>
         )}
+
+        <section className="panel">
+          <h2>🔎 Find one person</h2>
+          <form onSubmit={findPerson} className="toolbar">
+            <input placeholder="Type a staff name, e.g. Ramesh Kumar (as written in the bank statement)" value={who} onChange={(e) => setWho(e.target.value)} />
+            <button className="btn primary" disabled={who.trim().length < 3 || searching}>{searching ? 'Searching…' : 'Search'}</button>
+          </form>
+          {person && (
+            <div style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 16 }}>
+              {!person.txns.length ? (
+                <div className="sub">No payment to “{person.name}” found in the opened bank statements. Check the spelling as the bank writes it (often short, e.g. “RAMESH K”), or open more statements.</div>
+              ) : (
+                <>
+                  <div><b>{person.name}</b>: paid <b>{inr(person.txns.reduce((s, t) => s + Number(t.debit), 0))}</b> in {person.txns.filter((t) => Number(t.debit) > 0).length} payments
+                    {person.txns.some((t) => Number(t.credit) > 0) && <> · received from them {inr(person.txns.reduce((s, t) => s + Number(t.credit), 0))}</>}</div>
+                  <table>
+                    <thead><tr><th>Month</th><th className="num">Paid to them</th><th className="num">Received from them</th><th className="num">Entries</th></tr></thead>
+                    <tbody>{Object.entries(person.months).sort().map(([m, v]) => (
+                      <tr key={m}><td>{monthName(m)}</td><td className="num"><b>{inr(v.paid)}</b></td><td className="num">{inr(v.received)}</td><td className="num">{v.count}</td></tr>
+                    ))}</tbody>
+                  </table>
+                  <table>
+                    <thead><tr><th>Date</th><th>Account</th><th>Bank narration</th><th className="num">Paid</th><th className="num">Received</th></tr></thead>
+                    <tbody>{person.txns.map((t, i) => (
+                      <tr key={i}><td style={{ whiteSpace: 'nowrap' }}>{new Date(t.txn_date).toLocaleDateString('en-IN')}</td><td className="sub">{t.account}</td>
+                        <td className="sub" style={{ maxWidth: 520 }}>{t.narration}</td><td className="num">{inr(Number(t.debit))}</td><td className="num">{inr(Number(t.credit))}</td></tr>
+                    ))}</tbody>
+                  </table>
+                </>
+              )}
+              {person.mails.length > 0 && (
+                <div>
+                  <div className="sub" style={{ marginBottom: 6 }}>Mails / opened PDFs that mention “{person.name}” ({person.mails.length})</div>
+                  <table>
+                    <thead><tr><th>Date</th><th>Subject</th><th className="num">Amount</th><th></th></tr></thead>
+                    <tbody>{person.mails.map((m, i) => (
+                      <tr key={i}><td style={{ whiteSpace: 'nowrap' }}>{new Date(m.received_at).toLocaleDateString('en-IN')}</td>
+                        <td>{m.subject}<div className="sub">{m.organisation} · {m.direction}{m.pdf_status === 'opened' ? ' · PDF read' : ''}</div></td>
+                        <td className="num">{m.amount ? inr(Number(m.amount)) : '—'}</td>
+                        <td><a href={`https://mail.google.com/mail/u/0/#all/${m.thread_id}`} target="_blank" rel="noopener noreferrer">Open</a></td></tr>
+                    ))}</tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
 
         <section className="panel">
           <h2>Salary by staff, per month <span className="pill" style={{ float: 'right' }}>{staff.length} staff</span></h2>
