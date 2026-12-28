@@ -125,7 +125,8 @@ export default function Dashboard() {
           </div>
         </div>
         {!google && <div className="toast err">Google account not connected. Go to <a href="/settings">Settings</a> → Connect Google.</div>}
-        {msg && <div className={`toast ${msg.err ? 'err' : ''}`}>{msg.text}</div>}
+        {msg && <div className={`toast ${msg.err ? 'err' : ''}`}>{msg.text}
+          {msg.err && /reconnect google/i.test(msg.text) && <> <a className="btn primary" style={{ marginLeft: 10 }} href="/api/google/connect">Reconnect Google</a></>}</div>}
 
         <div className="cards">
           <div className="card"><div className="k">Mails</div><div className="v">{mails.length}</div><div className="s">{cats.length} categories</div></div>
