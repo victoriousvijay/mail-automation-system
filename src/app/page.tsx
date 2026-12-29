@@ -6,26 +6,31 @@ interface Mail {
   message_id: string; thread_id: string; received_at: string; direction: string; counterparty: string; organisation: string;
   subject: string; category: string; txn_type: string; amount: number | null; details: string; attachment_details: string | null;
   pdf_status: string; pdf_files: string | null; issue_type: string | null; issue_severity: 'High' | 'Medium' | 'Low' | null; issue_note: string | null; sheet_synced: boolean;
+  ai_status: string | null; ai_summary: string | null; ai_action: string | null; ai_amount: number | null; ai_deadline: string | null; ai_deadline_quote: string | null; ai_sorted: boolean;
 }
 const ISSUES = '__issues', ALL = '__all', LOCKED = '__locked', OPENED = '__pdf_opened';
 const isLocked = (m: { pdf_status: string }) => m.pdf_status === 'locked_no_password' || m.pdf_status === 'partial';
 const inr = (n: number) => '₹' + n.toLocaleString('en-IN', { maximumFractionDigits: 2 });
 const when = (iso: string) => new Date(iso).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' });
+const daysLeft = (d: string) => Math.ceil((Date.parse(`${d}T23:59:59+05:30`) - Date.now()) / 86400_000) - 1;
+const dueText = (d: string) => { const n = daysLeft(d); return n < 0 ? `${-n} days ago` : n === 0 ? 'today' : `${n} days left`; };
 const gmailLink = (t: string) => `https://mail.google.com/mail/u/0/#all/${t}`;
 
 export default function Dashboard() {
   const [mails, setMails] = useState<Mail[]>([]);
   const [google, setGoogle] = useState(true);
+  const [ai, setAi] = useState(false);
+  const [auto, setAuto] = useState<{ started_at: string; finished_at: string | null; inserted: number; synced: number; error: string | null } | null>(null);
   const [view, setView] = useState<string>(ALL);
   const [q, setQ] = useState(''), [days, setDays] = useState(30);
-  const [busy, setBusy] = useState<'' | 'fetch' | 'sync' | 'retry'>('');
+  const [busy, setBusy] = useState<'' | 'fetch' | 'sync' | 'retry' | 'ai'>('');
   const [msg, setMsg] = useState<{ text: string; err?: boolean } | null>(null);
 
   const load = useCallback(async () => {
     const r = await fetch(`/api/mails?days=${days}`);
     const j = await r.json();
     if (!r.ok) return setMsg({ text: j.error, err: true });
-    setMails(j.mails); setGoogle(j.googleConnected);
+    setMails(j.mails); setGoogle(j.googleConnected); setAi(j.aiEnabled); setAuto(j.auto);
   }, [days]);
   useEffect(() => { load(); }, [load]);
 
@@ -43,6 +48,23 @@ export default function Dashboard() {
     }
   }
 
+  async function readNotices(): Promise<number> {
+    let read = 0;
+    for (let i = 0; i < 40; i++) {
+      const j = await postStep('/api/ai', {}, 'AI reading');
+      read += j.read;
+      if (!j.tried || !j.remaining) break;
+      setMsg({ text: `✨ AI is reading notices… ${read} done, ${j.remaining} left.` });
+    }
+    return read;
+  }
+  async function runAi() {
+    setBusy('ai'); setMsg({ text: '✨ AI is reading notices…' });
+    try { const n = await readNotices(); setMsg({ text: `✨ AI read ${n} notice(s). Check every deadline against the original mail.` }); }
+    catch (e) { setMsg({ text: String((e as Error).message), err: true }); }
+    await load(); setBusy('');
+  }
+
   async function fetchMails() {
     setBusy('fetch'); setMsg({ text: 'Fetching mails from Gmail…' });
     let pageToken: string | undefined, tot = { inserted: 0, listed: 0, pdfOpened: 0, pdfLocked: 0 };
@@ -56,7 +78,12 @@ export default function Dashboard() {
         if (!j.hasMore) break;
         pageToken = j.nextPageToken;
       }
-      setMsg({ text: `Done: ${tot.inserted} new finance mails from ${tot.listed} checked. PDFs opened: ${tot.pdfOpened}.` + (tot.pdfLocked ? ` 🔒 ${tot.pdfLocked} PDF still locked from: ${[...lockedFrom].join(', ')}. Add the password in Settings, then click “Re-check PDFs”.` : ' No locked PDFs.'), err: tot.pdfLocked > 0 });
+      let aiNote = '';
+      if (ai) {
+        setMsg({ text: '✨ AI is reading new notices…' });
+        try { const n = await readNotices(); if (n) aiNote = ` ✨ AI read ${n} notice(s).`; } catch (e) { aiNote = ` AI: ${(e as Error).message}`; }
+      }
+      setMsg({ text: `Done: ${tot.inserted} new finance mails from ${tot.listed} checked. PDFs opened: ${tot.pdfOpened}.` + (tot.pdfLocked ? ` 🔒 ${tot.pdfLocked} PDF still locked from: ${[...lockedFrom].join(', ')}. Add the password in Settings, then click “Re-check PDFs”.` : ' No locked PDFs.') + aiNote, err: tot.pdfLocked > 0 });
       await load();
     } catch (e) { setMsg({ text: String((e as Error).message), err: true }); }
     setBusy('');
@@ -102,6 +129,7 @@ export default function Dashboard() {
   const credit = mails.filter((m) => m.txn_type === 'Credit' && m.amount).reduce((s, m) => s + (m.amount ?? 0), 0);
   const debit = mails.filter((m) => m.txn_type === 'Debit' && m.amount).reduce((s, m) => s + (m.amount ?? 0), 0);
   const pending = mails.filter((m) => !m.sheet_synced).length;
+  const unread = issues.filter((m) => !m.ai_status && m.direction === 'Received').length;
   const high = issues.filter((m) => m.issue_severity === 'High').length;
 
   const nav = [{ key: ALL, label: 'All mails', n: mails.length }, { key: ISSUES, label: '⚠ Issues & Notices', n: issues.length },
@@ -112,19 +140,22 @@ export default function Dashboard() {
       <Sidebar items={nav} active={view} onPick={setView} />
       <main className="main">
         <div className="top">
-          <div><h1>Finance Mail Desk</h1><p>Gmail → sorted by category → Google Sheet. Last {days} days.</p></div>
+          <div><h1>Finance Mail Desk</h1><p>Gmail → sorted by category → Google Sheet. Last {days} days.{auto && !auto.error && <> Last auto-run: {when(auto.started_at)}{auto.finished_at ? `, ${auto.inserted} new mails, ${auto.synced} Sheet rows.` : ' (not finished).'}</>}</p></div>
           <div className="actions">
             <select className="btn" value={days} onChange={(e) => setDays(Number(e.target.value))}>
               {[7, 30, 90, 365].map((d) => <option key={d} value={d}>Last {d} days</option>)}
             </select>
             <button className="btn primary" onClick={fetchMails} disabled={!!busy || !google}>{busy === 'fetch' ? 'Fetching…' : '⟳ Fetch current mails'}</button>
             {recheck.length > 0 && <button className="btn" onClick={retryLocked} disabled={!!busy}>{busy === 'retry' ? 'Re-checking…' : `🔓 Re-check PDFs (${recheck.length})`}</button>}
+            {ai && unread > 0 && <button className="btn" onClick={runAi} disabled={!!busy || !google}>{busy === 'ai' ? 'Reading…' : `✨ AI read notices (${unread})`}</button>}
             <a className="btn" href="/api/sheet" target="_blank" rel="noopener noreferrer">📊 Open Sheet ↗</a>
             <a className="btn" href="/logs">📜 Logs</a>
             <button className="btn" onClick={syncSheet} disabled={!!busy || !pending}>{busy === 'sync' ? 'Updating…' : `⇪ Update Google Sheet${pending ? ` (${pending})` : ''}`}</button>
           </div>
         </div>
         {!google && <div className="toast err">Google account not connected. Go to <a href="/settings">Settings</a> → Connect Google.</div>}
+        {auto?.error && !msg && <div className="toast err">Auto-run on {when(auto.started_at)} had a problem. {auto.error}
+          {/reconnect google/i.test(auto.error) && <> <a className="btn primary" style={{ marginLeft: 10 }} href="/api/google/connect">Reconnect Google</a></>}</div>}
         {msg && <div className={`toast ${msg.err ? 'err' : ''}`}>{msg.text}
           {msg.err && /reconnect google/i.test(msg.text) && <> <a className="btn primary" style={{ marginLeft: 10 }} href="/api/google/connect">Reconnect Google</a></>}</div>}
 
@@ -149,10 +180,12 @@ export default function Dashboard() {
                     <tr key={m.message_id}>
                       <td style={{ whiteSpace: 'nowrap' }}>{when(m.received_at)}<div className="sub">{m.direction}</div></td>
                       <td>{m.organisation}<div className="sub">{m.counterparty}</div></td>
-                      <td>{m.subject}<div className="sub">{view === ISSUES ? m.issue_note : (m.attachment_details ?? m.details)?.slice(0, 160)}</div></td>
+                      <td>{m.subject}<div className="sub">{view === ISSUES ? m.issue_note : (m.attachment_details ?? m.details)?.slice(0, 160)}</div>
+                        {m.ai_summary && <div className="sub" style={{ marginTop: 6 }}><span className="pill">✨ AI</span> {m.ai_summary}{m.ai_amount ? ` Amount: ${inr(m.ai_amount)}.` : ''}{m.ai_action && <div><b>To do:</b> {m.ai_action}</div>}</div>}
+                        {m.ai_deadline && <div style={{ marginTop: 4 }} title={`From the notice: “${m.ai_deadline_quote}”`}><span className={`pill ${daysLeft(m.ai_deadline) <= 7 ? 'High' : 'Medium'}`}>⏳ {new Date(m.ai_deadline).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' })} · {dueText(m.ai_deadline)}</span> <span className="sub">verify in the mail</span></div>}</td>
                       <td>{view === ISSUES || m.issue_type
                         ? <><span className={`pill ${m.issue_severity}`}>{m.issue_severity}</span> <span className="sub">{m.issue_type}</span></>
-                        : <><span className="pill">{m.category}</span><div className="sub">{m.txn_type}</div></>}</td>
+                        : <><span className="pill">{m.category}</span><div className="sub">{m.txn_type}{m.ai_sorted && ' · ✨ sorted by AI'}</div></>}</td>
                       <td className="num">{m.amount ? inr(m.amount) : '—'}</td>
                       <td title={m.pdf_files ?? ''}>{m.pdf_status === 'opened' ? <span className="pill ok">🔓 opened</span>
                         : m.pdf_status === 'locked_no_password' ? <span className="pill lock">🔒 locked</span>

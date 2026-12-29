@@ -31,6 +31,10 @@
    plus “Details from attachment” on Invoices & Billing). Issue mails are also appended to **Issues & Notices**.
    Before appending, the thread ids already linked in each tab are read, so re-running never duplicates rows.
 
+3. **AI (optional, `OPENAI_API_KEY`)**: `src/lib/ai.ts` calls OpenAI; `src/lib/ai-rules.ts` decides what may be sent and
+   accepts a deadline or amount only if it is really written in the notice. AI never changes the amount found by the rules.
+4. **Daily auto-run** (`GET /api/cron/daily`, Vercel Cron, `CRON_SECRET`): fetch → AI → Sheet, logged as `auto`.
+
 ## Security
 - Dashboard behind a password (`APP_PASSWORD`) with an HMAC-signed, httpOnly session cookie (`middleware.ts`).
 - Google refresh token and PDF passwords are AES-256-GCM encrypted with `ENCRYPTION_KEY` before they reach Supabase.
