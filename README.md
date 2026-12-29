@@ -8,7 +8,8 @@ you save once, and appends everything to the company Google Sheet. See [docs/ARC
 1. **Supabase** — create a project, open SQL Editor, run `supabase/migrations/001_init.sql`.
    Copy the Project URL and the `service_role` key.
 2. **Google Cloud** — create a project → enable **Gmail API** and **Google Sheets API** →
-   OAuth consent screen (External, add your Gmail as a test user) → Credentials → OAuth client ID (Web application).
+   OAuth consent screen (External, add your Gmail as a test user) →
+   **Publish app** (Audience → Publishing status → *In production*; in *Testing*, Google expires the login every 7 days) → Credentials → OAuth client ID (Web application).
    Authorised redirect URI: `https://<your-vercel-domain>/api/google/callback` (and `http://localhost:3000/api/google/callback` for local).
 3. **Vercel** — import this repo, then add every key from `.env.example` under Settings → Environment Variables.
    Generate `ENCRYPTION_KEY` with
