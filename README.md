@@ -18,6 +18,15 @@ you save once, and appends everything to the company Google Sheet. See [docs/ARC
 5. **Settings → Add PDF password**: e.g. label “HPCL payment advice”, sender contains `hdfcbank.net`, and the PDF password.
 6. Dashboard → **Fetch current mails** → review → **Update Google Sheet**.
 
+## AI and daily auto-run (optional)
+- **Database:** run `supabase/migrations/007_ai.sql`.
+- **Auto-run:** set `CRON_SECRET` in Vercel (one project only) and redeploy. Every morning it fetches new mails,
+  reads notices and updates the Sheet. Results appear on the dashboard and in Logs.
+- **AI:** set `OPENAI_API_KEY` and redeploy. AI sorts mails the rules are unsure about and reads notices
+  (summary, amount, deadline, next step). Always check a deadline against the original mail.
+- **Privacy:** salary mails and bank statements are filtered out and not sent to OpenAI; account, card, phone and PAN
+  numbers are masked first. The text of other unclear mails and of notices, including their PDFs, is sent.
+
 ## Local
 ```
 npm install

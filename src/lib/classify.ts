@@ -56,6 +56,14 @@ export function classify(m: MailInput): Classification {
   return { category: null, type: '', organisation };
 }
 
+// True when the subject or sender alone gives the same tab; a match found only in the body is a guess AI may correct.
+export function isSureMatch(m: MailInput): boolean {
+  const c = classify(m).category;
+  return !!c && classify({ ...m, body: '' }).category === c;
+}
+
+export const typeForTab = (tab: Tab, m: MailInput) => refineType(tab, 'Info', `${m.from} ${m.subject} ${m.body.slice(0, 4000)}`, m.sentByUs);
+
 function refineType(tab: Tab, base: string, all: string, sentByUs: boolean): string {
   if (/failed|failure|unsuccessful|declined/i.test(all) && /payment|transaction|txn/i.test(all)) return 'Failed';
   if (tab === 'Bank Transactions') {

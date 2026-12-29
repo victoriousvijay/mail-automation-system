@@ -3,6 +3,7 @@ import { authedClient } from './google';
 import { env } from './env';
 import { db } from './supabase';
 import { ISSUES_TAB } from './classify';
+import { noteWithAi } from './ai-rules';
 
 const quote = (tab: string) => `'${tab.replace(/'/g, "''")}'`;
 const link = (threadId: string) => `=HYPERLINK("https://mail.google.com/mail/u/0/#all/${threadId}","Open mail")`;
@@ -16,6 +17,7 @@ interface MailRow {
   organisation: string | null; subject: string | null; category: string; txn_type: string | null; amount: number | null;
   details: string | null; reference: string | null; attachment_details: string | null;
   issue_type: string | null; issue_severity: string | null; issue_note: string | null;
+  ai_summary: string | null; ai_action: string | null; ai_deadline: string | null;
 }
 
 export async function syncToSheet(): Promise<{ appended: number; issues: number; alreadyInSheet: number }> {
@@ -55,7 +57,7 @@ export async function syncToSheet(): Promise<{ appended: number; issues: number;
       present.get(r.category)?.add(r.thread_id);
     }
     if (r.issue_type && !present.get(ISSUES_TAB)?.has(r.thread_id)) {
-      issueRows.push([istString(r.received_at), r.issue_severity ?? '', r.issue_type, r.organisation ?? '', r.subject ?? '', r.amount ?? '', r.issue_note ?? '', r.category, link(r.thread_id)]);
+      issueRows.push([istString(r.received_at), r.issue_severity ?? '', r.issue_type, r.organisation ?? '', r.subject ?? '', r.amount ?? '', noteWithAi(r), r.category, link(r.thread_id)]);
       present.get(ISSUES_TAB)?.add(r.thread_id);
     }
   }

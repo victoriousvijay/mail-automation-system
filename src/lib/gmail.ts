@@ -1,7 +1,9 @@
 import { google, gmail_v1 } from 'googleapis';
 import { authedClient } from './google';
 import { db, getSetting, setSetting } from './supabase';
-import { classify, detectIssue, extractAmount, extractReference, maskNumbers } from './classify';
+import { classify, detectIssue, extractAmount, extractReference, isSureMatch, maskNumbers, typeForTab } from './classify';
+import { AiUnavailable, aiEnabled, aiReadNotice, aiSort } from './ai';
+import { checkAmount, checkDeadline, isPrivate, redact } from './ai-rules';
 import { openPdf } from './pdf';
 import { accountLabel, parseStatement } from './statement';
 import { describePdfs, overallPdfStatus, senderAddress, type OnePdf } from './pdf-status';
@@ -41,7 +43,7 @@ function bodyText(msg: gmail_v1.Schema$Message): string {
 
 export interface FetchResult {
   listed: number; inserted: number; skipped: number; pdfOpened: number; pdfLocked: number;
-  lockedSenders: string[]; hasMore: boolean; nextPageToken?: string;
+  lockedSenders: string[]; hasMore: boolean; nextPageToken?: string; aiSorted: number; aiError?: string;
   pdfs: PdfLog[]; // one entry per mail that had PDFs, for the Activity log
 }
 export interface PdfLog { date: string; from: string; subject: string; status: string; files: string | null }
@@ -93,10 +95,14 @@ export async function fetchNewMails(pageToken?: string, days?: number): Promise<
   const list = await gmail.users.messages.list({ userId: 'me', q: `${GMAIL_QUERY} after:${since}`, maxResults: BATCH, pageToken });
   const ids = (list.data.messages ?? []).map((m) => m.id!).filter(Boolean);
   const { data: existing } = await db().from('mails').select('message_id').in('message_id', ids.length ? ids : ['-']);
-  const known = new Set((existing ?? []).map((r) => r.message_id));
+  const { data: ignored } = await db().from('ai_ignored').select('message_id').in('message_id', ids.length ? ids : ['-']);
+  const known = new Set([...(existing ?? []), ...(ignored ?? [])].map((r) => r.message_id));
 
-  const res: FetchResult = { listed: ids.length, inserted: 0, skipped: 0, pdfOpened: 0, pdfLocked: 0, lockedSenders: [], pdfs: [], hasMore: !!list.data.nextPageToken, nextPageToken: list.data.nextPageToken ?? undefined };
+  const res: FetchResult = { listed: ids.length, inserted: 0, skipped: 0, pdfOpened: 0, pdfLocked: 0, lockedSenders: [], pdfs: [], aiSorted: 0, hasMore: !!list.data.nextPageToken, nextPageToken: list.data.nextPageToken ?? undefined };
   const lockedSenders = new Set<string>();
+
+  let useAi = aiEnabled();
+  const aiUntil = Date.now() + 20_000; // keeps the whole call under the time limit
 
   for (const id of ids) {
     if (known.has(id)) { res.skipped++; continue; }
@@ -104,8 +110,22 @@ export async function fetchNewMails(pageToken?: string, days?: number): Promise<
     const from = header(msg, 'From'), to = header(msg, 'To'), subject = header(msg, 'Subject');
     const sentByUs = (msg.labelIds ?? []).includes('SENT');
     const body = bodyText(msg);
-    const cls = classify({ from, to, subject, body, sentByUs });
+    const input = { from, to, subject, body, sentByUs };
+    const cls = classify(input);
     const issue = detectIssue(subject, body);
+    // Clear mails are sorted by the rules. Only unmatched or doubtful ones go to AI.
+    let aiSorted = false;
+    const fileNames = walk(msg.payload).map((p) => p.filename ?? '').join(' ');
+    if (useAi && Date.now() < aiUntil && !isSureMatch(input) && !isPrivate({ category: cls.category, subject, files: fileNames, text: body })) {
+      try {
+        const tab = await aiSort(input);
+        if (tab && tab !== 'None' && tab !== cls.category) { cls.category = tab; cls.type = typeForTab(tab, input); aiSorted = true; res.aiSorted++; }
+        else if (tab === 'None' && !cls.category && !issue) await db().from('ai_ignored').upsert({ message_id: id });
+      } catch (e) {
+        if (!(e instanceof AiUnavailable)) throw e;
+        useAi = false; res.aiError = e.message; // carry on with the rules
+      }
+    }
     if (!cls.category && !issue) { res.skipped++; continue; } // not a finance / notice mail
 
     const pdf = await readPdfs(gmail, msg, from);
@@ -134,6 +154,7 @@ export async function fetchNewMails(pageToken?: string, days?: number): Promise<
       issue_type: issue?.type ?? null,
       issue_severity: issue?.severity ?? null,
       issue_note: issue?.note ?? null,
+      ai_sorted: aiSorted,
     };
     const { error } = await db().from('mails').upsert(row);
     if (error) throw error;
@@ -174,6 +195,7 @@ export async function retryLockedPdfs(runStart: string): Promise<RetryResult> {
       update.amount = extractAmount(pdf.text) ?? extractAmount(`${subject} ${bodyText(msg)}`);
       const ref = extractReference(pdf.text);
       if (ref) update.reference = ref;
+      update.ai_status = null; // let AI read the notice again, now with the PDF
     }
     const { error: e } = await db().from('mails').update(update).eq('message_id', r.message_id);
     if (e) throw e;
@@ -183,5 +205,43 @@ export async function retryLockedPdfs(runStart: string): Promise<RetryResult> {
   const { count } = await db().from('mails').select('message_id', { count: 'exact', head: true }).in('pdf_status', ['locked_no_password', 'partial']);
   res.remaining = count ?? 0;
   res.lockedSenders = [...still];
+  return res;
+}
+
+export interface AiResult { tried: number; read: number; remaining: number }
+
+// AI reads mails flagged as notices / issues (full mail + PDFs) and saves summary, amount, deadline and next step.
+// The amount and category found by the rules are never changed.
+export async function readNotices(until: number): Promise<AiResult> {
+  const res: AiResult = { tried: 0, read: 0, remaining: 0 };
+  const pending = () => db().from('mails').select('message_id, category, received_at', { count: 'exact' })
+    .not('issue_type', 'is', null).is('ai_status', null).eq('direction', 'Received');
+  const { data, count, error } = await pending().order('received_at', { ascending: false }).limit(5);
+  if (error) throw error;
+  if (!data?.length) return res;
+  const gmail = google.gmail({ version: 'v1', auth: await authedClient() });
+  for (const r of data) {
+    if (Date.now() > until) break;
+    let update: Record<string, unknown> = { ai_status: 'failed' };
+    const msg = await gmail.users.messages.get({ userId: 'me', id: r.message_id, format: 'full' }).then((x) => x.data, (e) => { if (Number(e?.code ?? e?.status) === 404) return null; throw e; });
+    if (msg) {
+      const from = header(msg, 'From'), subject = header(msg, 'Subject'), body = bodyText(msg);
+      const pdf = await readPdfs(gmail, msg, from);
+      if (isPrivate({ category: r.category, subject, files: pdf.files, text: `${body} ${pdf.text}` })) update = { ai_status: 'private' };
+      else {
+        const sent = redact(`From: ${from}\nSubject: ${subject}\nReceived: ${r.received_at.slice(0, 10)}\n\n${body.replace(/\s+/g, ' ').slice(0, 6000)}\n\n${pdf.text.replace(/\s+/g, ' ').slice(0, 18000)}`);
+        const a = await aiReadNotice(sent);
+        if (a) {
+          const due = checkDeadline(a, sent, r.received_at);
+          update = { ai_status: 'done', ai_summary: maskNumbers(a.summary).slice(0, 500), ai_action: maskNumbers(a.action).slice(0, 300), ai_amount: checkAmount(a.amount, sent), ai_deadline: due.date, ai_deadline_quote: due.quote };
+        }
+      }
+    }
+    const { error: e } = await db().from('mails').update(update).eq('message_id', r.message_id);
+    if (e) throw e;
+    res.tried++;
+    if (update.ai_status === 'done') res.read++;
+  }
+  res.remaining = Math.max(0, (count ?? 0) - res.tried);
   return res;
 }

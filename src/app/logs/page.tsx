@@ -4,13 +4,14 @@ import { Sidebar } from '@/components/Sidebar';
 
 interface PdfLog { date: string; from: string; subject: string; status: string; files: string | null }
 interface Log {
-  id: number; kind: 'fetch' | 'sheet' | 'pdf'; started_at: string; finished_at: string | null;
+  id: number; kind: 'fetch' | 'sheet' | 'pdf' | 'ai' | 'auto'; started_at: string; finished_at: string | null;
   fetched: number; inserted: number; synced: number; error: string | null;
   details: { days?: number | null; skipped?: number; pdfOpened?: number; pdfLocked?: number; lockedSenders?: string[]; pdfs?: PdfLog[];
-    appended?: number; issues?: number; alreadyInSheet?: number; tried?: number; unlocked?: number; stillLocked?: number; remaining?: number } | null;
+    appended?: number; issues?: number; alreadyInSheet?: number; tried?: number; unlocked?: number; stillLocked?: number; remaining?: number;
+    aiSorted?: number; aiError?: string; aiRead?: number; read?: number } | null;
 }
 
-const KIND: Record<Log['kind'], string> = { fetch: '📥 Mail fetch', sheet: '📊 Sheet update', pdf: '🔓 PDF re-check' };
+const KIND: Record<Log['kind'], string> = { fetch: '📥 Mail fetch', sheet: '📊 Sheet update', pdf: '🔓 PDF re-check', ai: '✨ AI notice reading', auto: '⏰ Daily auto-run' };
 const when = (s: string) => new Date(s).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' });
 const secs = (l: Log) => (l.finished_at ? `${Math.max(0, Math.round((+new Date(l.finished_at) - +new Date(l.started_at)) / 1000))}s` : '');
 
@@ -19,7 +20,9 @@ function summary(l: Log): string {
   if (l.error) return l.error;
   if (!l.finished_at) return 'Running… (or stopped before finishing)';
   if (l.kind === 'fetch') return `Checked ${l.fetched} mails${d.days ? ` (last ${d.days} days)` : ''} · ${l.inserted} new · PDFs opened ${d.pdfOpened ?? 0} · locked ${d.pdfLocked ?? 0}`
-    + (d.lockedSenders?.length ? ` (from ${d.lockedSenders.join(', ')})` : '');
+    + (d.lockedSenders?.length ? ` (from ${d.lockedSenders.join(', ')})` : '') + (d.aiSorted ? ` · ${d.aiSorted} sorted by AI` : '') + (d.aiError ? ` · AI: ${d.aiError}` : '');
+  if (l.kind === 'ai') return `AI read ${d.read ?? 0} of ${d.tried ?? 0} notices · ${d.remaining ?? 0} left`;
+  if (l.kind === 'auto') return `Checked ${l.fetched} mails · ${l.inserted} new · PDFs opened ${d.pdfOpened ?? 0} · locked ${d.pdfLocked ?? 0} · ${d.aiSorted ?? 0} sorted by AI · ${d.aiRead ?? 0} notices read by AI · ${d.appended ?? 0} rows added to Sheet`;
   if (l.kind === 'sheet') return `${d.appended ?? l.synced} rows added to category tabs · ${d.issues ?? 0} to Issues & Notices · ${d.alreadyInSheet ?? 0} were already in the Sheet (skipped, nothing overwritten)`;
   return `Re-checked ${d.tried ?? l.fetched} mails · unlocked ${d.unlocked ?? l.inserted} · still locked ${d.stillLocked ?? 0}`
     + (d.lockedSenders?.length ? ` (from ${d.lockedSenders.join(', ')})` : '');
@@ -48,7 +51,7 @@ export default function Logs() {
           <div><h1>Activity log</h1><p>Every mail fetch, Google Sheet update and PDF unlock attempt, newest first.</p></div>
           <div className="actions">
             <select className="btn" value={kind} onChange={(e) => setKind(e.target.value)}>
-              <option value="">All activity</option><option value="fetch">Mail fetch</option><option value="pdf">PDF re-check</option><option value="sheet">Sheet update</option>
+              <option value="">All activity</option><option value="fetch">Mail fetch</option><option value="pdf">PDF re-check</option><option value="sheet">Sheet update</option><option value="ai">AI notice reading</option><option value="auto">Daily auto-run</option>
             </select>
             <button className="btn" onClick={load}>↻ Refresh</button>
             <a className="btn" href="/api/sheet" target="_blank" rel="noopener noreferrer">📊 Open Google Sheet ↗</a>
